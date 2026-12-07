@@ -155,28 +155,36 @@ class _HostDashboardBodyState extends State<HostDashboardBody> {
   void _startDevPreview() {
     if (!kDebugMode) return;
     final now = DateTime.now();
-    const startWh = 2800.0;
+    // Realistische waarden: 11 kW paal, 47 min geladen = ~8,6 kWh
+    // 9 Wh per 3 sec = 3 Wh/s = 10.8 kW (realistisch voor 3-fase 16A)
+    const startWh = 8600.0;
     setState(() {
       _devPreviewActive = true;
       _activeSession = _ActiveSessionSnapshot(
         transactionId: 9999,
         chargerId: _chargers.isNotEmpty ? _chargers.first.id : 'dev-charger',
         bookingId: null,
-        startedAt: now.subtract(const Duration(minutes: 14, seconds: 23)),
+        startedAt: now.subtract(const Duration(minutes: 47)),
         initiatedByOwner: true,
         meterWh: startWh,
       );
       _meterWindow = [
-        (wh: 2400, at: now.subtract(const Duration(seconds: 60))),
-        (wh: 2600, at: now.subtract(const Duration(seconds: 30))),
-        (wh: 2800, at: now),
+        (wh: 8582, at: now.subtract(const Duration(seconds: 6))),
+        (wh: 8591, at: now.subtract(const Duration(seconds: 3))),
+        (wh: 8600, at: now),
       ];
+      // Dev-preview: realistische maandtotalen voor screenshot-doeleinden
+      _monthly = _MonthlyTotals(
+        eigenKwh: 124.5,
+        verhuurKwh: 312.8,
+        ereKwh: 437.3,
+      );
     });
 
     _devPreviewTicker = Timer.periodic(const Duration(seconds: 3), (_) {
       if (!mounted || !_devPreviewActive) return;
       final latest = _meterWindow.last;
-      final next = (wh: latest.wh + 91, at: DateTime.now()); // ~11 kW
+      final next = (wh: latest.wh + 9, at: DateTime.now()); // ~10.8 kW (3-fase 16A)
       setState(() {
         _activeSession = _ActiveSessionSnapshot(
           transactionId: _activeSession!.transactionId,
@@ -1101,7 +1109,7 @@ class _HostDashboardBodyState extends State<HostDashboardBody> {
   static const double _kEreTarief = 0.22; // €/kWh schatting
 
   Widget _ereTile() {
-    final hasMid = _chargers.any((c) => c.hasMidMeter);
+    final hasMid = _devPreviewActive || _chargers.any((c) => c.hasMidMeter);
 
     if (!hasMid) {
       // Slot-icoontje: geen MID-meter beschikbaar

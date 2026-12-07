@@ -483,54 +483,89 @@ class AppColors {
 // Gedeelde design-parameters — als je hier iets tweakt, ziet de hele
 // marker-familie er automatisch consistent uit.
 // ============================================
-const double _kMarkerSize = 96;
-const double _kMarkerOutlinePx = 3;
-const double _kSmartBadgeSize = 36; // badge-diameter voor ronde markers (legacy)
-const double _kPinBadgeR = 13.0;    // straal van badge op pin-markers
+// Marker-afmetingen
+const double _kMarkerSize = 120; // diameter van de cirkelmarker
 
-/// Bouwt een Google Maps-stijl pin-path voor een [width]×[height] canvas.
+/// Tekent een stekkericoon (wit op transparant) gecentreerd op [center].
 ///
-/// De kop is een ruime cirkel bovenaan; twee vloeiende bezier-curves lopen
-/// naar de scherpe punt onderin. Alle markers delen dit pad.
-Path _buildPinPath(double width, double height) {
-  final double cx     = width / 2;
-  final double headR  = width * 0.31;           // ~30 px bij width=96
-  final double headCy = headR + 4;              // ~34 px — middelpunt kop
-  final double tipY   = height - 4;             // punt
+/// Onderdelen:
+///  • Twee afgeronde pennen (prongs) bovenaan
+///  • Afgerond rechthoekig lichaam
+///  • [withBolt]: bliksemschicht binnenin (voor OCPP/smart palen)
+///  • Kleine rechthoekige aardpen onderaan
+///
+/// [circleR] = helft van de cirkeldiameter; alle proporties schalen hiervan af.
+void _drawPlugIcon(
+  Canvas canvas,
+  Offset center, {
+  required double circleR,
+  bool withBolt = false,
+}) {
+  final double cx = center.dx;
+  final double cy = center.dy;
 
-  final path = Path();
-  path.moveTo(cx, tipY);
-  path.cubicTo(
-    cx - headR * 0.25, tipY,
-    cx - headR,        headCy + headR * 1.05,
-    cx - headR,        headCy,
+  final plugPaint = Paint()..color = Colors.white;
+
+  // --- Lichaam (afgeronde rechthoek) ---
+  final double bodyW  = circleR * 0.82;   // 49px bij R=60
+  final double bodyH  = circleR * 0.68;   // 41px
+  final double bodyTop    = cy - circleR * 0.16; // licht boven middelpunt
+  final double bodyBottom = bodyTop + bodyH;
+  final double bodyLeft   = cx - bodyW / 2;
+  final RRect body = RRect.fromLTRBR(
+    bodyLeft, bodyTop, bodyLeft + bodyW, bodyBottom,
+    Radius.circular(circleR * 0.17),
   );
-  path.arcTo(
-    Rect.fromCircle(center: Offset(cx, headCy), radius: headR),
-    math.pi,   // start links
-    math.pi,   // sweep met klok mee → boven → rechts
-    false,
+  canvas.drawRRect(body, plugPaint);
+
+  // --- Twee pennen bovenaan ---
+  final double prongW = circleR * 0.17;  // 10px
+  final double prongH = circleR * 0.30;  // 18px
+  final double prongSep = circleR * 0.30; // afstand pen-middelpunt tot middenas
+  final double prongTop = bodyTop - prongH;
+  for (final side in [-1.0, 1.0]) {
+    final double px = cx + side * prongSep - prongW / 2;
+    canvas.drawRRect(
+      RRect.fromLTRBR(px, prongTop, px + prongW, bodyTop,
+          Radius.circular(prongW * 0.45)),
+      plugPaint,
+    );
+  }
+
+  // --- Aardpen onderaan ---
+  final double pinW = circleR * 0.20;  // 12px
+  final double pinH = circleR * 0.18;  // 11px
+  canvas.drawRRect(
+    RRect.fromLTRBR(
+      cx - pinW / 2, bodyBottom,
+      cx + pinW / 2, bodyBottom + pinH,
+      Radius.circular(3),
+    ),
+    plugPaint,
   );
-  path.cubicTo(
-    cx + headR,        headCy + headR * 1.05,
-    cx + headR * 0.25, tipY,
-    cx,                tipY,
-  );
-  path.close();
-  return path;
+
+  // --- Optioneel bliksem in lichaam ---
+  if (withBolt) {
+    final Offset boltCenter = Offset(cx, bodyTop + bodyH * 0.50);
+    _drawLightningBolt(
+      canvas, boltCenter,
+      height: bodyH * 0.65,
+      // Maak bliksem donkerder (kleurt zichtbaar op witte body)
+      color: const Color(0x66000000),
+    );
+  }
 }
 
-/// Tekent een losstaand zonnetje (geen badge — grote standalone zon)
-/// voor boven de solar-pin. [radius] = straal van de kern.
+/// Tekent een zon (kern + 8 stralen) van [radius] op [center].
+/// [radius] = straal van de kern; stralen steken daar bovenuit.
 void _drawSunIcon(Canvas canvas, Offset center, double radius) {
-  // Acht stralen vóór de kern (zodat kern erop ligt)
   final rayPaint = Paint()
     ..color = AppColors.solar
     ..style = PaintingStyle.stroke
-    ..strokeWidth = 2.8
+    ..strokeWidth = 3.5
     ..strokeCap = StrokeCap.round;
-  final double rayInner = radius + 3;
-  final double rayOuter = radius + 3 + radius * 0.65;
+  final double rayInner = radius + 4;
+  final double rayOuter = radius + 4 + radius * 0.50;
   for (int i = 0; i < 8; i++) {
     final angle = i * math.pi / 4;
     canvas.drawLine(
@@ -541,176 +576,99 @@ void _drawSunIcon(Canvas canvas, Offset center, double radius) {
       rayPaint,
     );
   }
-  // Gevulde kern
   canvas.drawCircle(center, radius, Paint()..color = AppColors.solar);
-  // Witte rand voor contrast met groene pin erachter
+}
+
+// ─── Marker builders ────────────────────────────────────────────────────────
+
+/// Tekent een cirkelmarker met plug-icoon op [canvas] bij [circleCenter].
+/// [color] = achtergrondkleur van de cirkel.
+/// [withBolt] = toon bliksem in het stekkerlichaam (OCPP/smart).
+void _drawCircleMarker(
+  Canvas canvas,
+  Offset circleCenter,
+  double circleR, {
+  required Color color,
+  bool withBolt = false,
+}) {
+  // Gevulde cirkel
+  canvas.drawCircle(circleCenter, circleR, Paint()..color = color);
+  // Witte rand
   canvas.drawCircle(
-    center, radius,
+    circleCenter, circleR,
     Paint()
       ..color = Colors.white
       ..style = PaintingStyle.stroke
-      ..strokeWidth = 2.0,
+      ..strokeWidth = 3.5,
   );
+  // Stekkericon
+  _drawPlugIcon(canvas, circleCenter, circleR: circleR, withBolt: withBolt);
 }
 
-/// Solar-paal marker: groene pin met een duidelijke amber zon erboven.
-///
-/// De zon zweeft boven de pinkop op een verlengd canvas (120px hoog).
-/// [withSmartBadge] voegt een ⚡ toe in de pinkop voor OCPP+solar.
+/// Solar-paal marker: zon (zelfde diameter als cirkel) erboven,
+/// groene cirkel met plug eronder. [withSmartBadge] → bliksem in plug.
 Future<BitmapDescriptor> buildSolarMarkerBitmap({
   bool withSmartBadge = false,
 }) async {
-  const double w       = _kMarkerSize;       // 96
-  const double h       = _kMarkerSize + 28;  // 124 — extra ruimte voor zon
-  const double pinTopY = 28.0;               // pin begint hier (zon erboven)
-  const double sunR    = 11.0;               // straal zonkern
-  const double sunCy   = 13.0;              // centrum zon (Y)
-  final double cx      = w / 2;
+  final double D   = _kMarkerSize.toDouble(); // cirkeldiameter = 120
+  final double R   = D / 2;                   // 60
+  final double gap = 10.0;
+  // Canvas: zon-sectie (D hoog) + gap + cirkel-sectie (D hoog)
+  final double totalH = D + gap + D;
+  final double cx     = D / 2;
 
   final recorder = ui.PictureRecorder();
   final canvas   = Canvas(recorder);
 
-  // 1) Zon boven de pin
-  _drawSunIcon(canvas, Offset(cx, sunCy), sunR);
+  // 1) Zon bovenin — nucleus-radius zodat zon + stralen in D passen
+  //    nucleus = R * 0.62, stralen tot R * 0.62 * 1.50 + 4 ≈ R – kleine marge
+  final double sunNucR = R * 0.60;
+  _drawSunIcon(canvas, Offset(cx, R), sunNucR); // zon centered in top D×D
 
-  // 2) Groene pin (verschoven naar beneden zodat zon er boven past)
-  canvas.save();
-  canvas.translate(0, pinTopY);
-  final path = _buildPinPath(w, _kMarkerSize);  // pin in 96×96 space, verschoven
+  // 2) Cirkel + plug onderin:
+  //    groen = OCPP-gekoppeld (withSmartBadge), grijs = handmatig.
+  //    De zon erboven is al het solar-signaal — cirkelkleur = slim of niet.
+  final Offset circleCenter = Offset(cx, D + gap + R);
+  _drawCircleMarker(canvas, circleCenter, R,
+      color: withSmartBadge ? AppColors.primary : const Color(0xFF5C6070),
+      withBolt: withSmartBadge);
 
-  canvas.drawPath(path, Paint()..color = AppColors.primary);
-  canvas.drawPath(
-    path,
-    Paint()
-      ..color = Colors.white
-      ..style = PaintingStyle.stroke
-      ..strokeWidth = _kMarkerOutlinePx
-      ..strokeJoin = StrokeJoin.round,
-  );
-
-  // 3) Optioneel bliksem in kop voor OCPP
-  if (withSmartBadge) {
-    final double headR  = w * 0.31;
-    final double headCy = headR + 4;
-    _drawLightningBolt(
-      canvas, Offset(cx, headCy), height: headR * 1.0, color: Colors.white,
-    );
-  }
-  canvas.restore();
-
-  final picture = recorder.endRecording();
-  final image   = await picture.toImage(w.toInt(), h.toInt());
+  final picture  = recorder.endRecording();
+  final image    = await picture.toImage(D.toInt(), totalH.toInt());
   final byteData = await image.toByteData(format: ui.ImageByteFormat.png);
   return BitmapDescriptor.fromBytes(byteData!.buffer.asUint8List());
 }
 
-/// Smart-paal marker: gevulde Pluggo-groene pin met wit ⚡ in de kop.
-/// Voor palen met `ocppChargerId != null` die géén solar zijn.
+/// Smart-paal marker: groene cirkel met ⚡ stekker.
 Future<BitmapDescriptor> buildSmartMarkerBitmap() async {
-  final double cx     = _kMarkerSize / 2;
-  final double headR  = _kMarkerSize * 0.31;
-  final double headCy = headR + 4;
+  final double D = _kMarkerSize.toDouble();
+  final double R = D / 2;
 
   final recorder = ui.PictureRecorder();
-  final canvas = Canvas(recorder);
-  final path = _buildPinPath(_kMarkerSize, _kMarkerSize);
+  final canvas   = Canvas(recorder);
+  _drawCircleMarker(canvas, Offset(R, R), R,
+      color: AppColors.primary, withBolt: true);
 
-  canvas.drawPath(path, Paint()..color = AppColors.primary);
-  canvas.drawPath(
-    path,
-    Paint()
-      ..color = Colors.white
-      ..style = PaintingStyle.stroke
-      ..strokeWidth = _kMarkerOutlinePx
-      ..strokeJoin = StrokeJoin.round,
-  );
-  _drawLightningBolt(
-    canvas, Offset(cx, headCy), height: headR * 1.0, color: Colors.white,
-  );
-
-  final picture = recorder.endRecording();
-  final image =
-      await picture.toImage(_kMarkerSize.toInt(), _kMarkerSize.toInt());
+  final picture  = recorder.endRecording();
+  final image    = await picture.toImage(D.toInt(), D.toInt());
   final byteData = await image.toByteData(format: ui.ImageByteFormat.png);
   return BitmapDescriptor.fromBytes(byteData!.buffer.asUint8List());
 }
 
-/// Manueel-paal marker: gevulde Pluggo-groene pin, geen icoon.
-/// Signaleert "boeken kan, maar aan/uit doe je fysiek bij de paal".
+/// Manueel-paal marker: grijze cirkel met stekker (geen bliksem).
 Future<BitmapDescriptor> buildManualMarkerBitmap() async {
+  final double D = _kMarkerSize.toDouble();
+  final double R = D / 2;
+
   final recorder = ui.PictureRecorder();
-  final canvas = Canvas(recorder);
-  final path = _buildPinPath(_kMarkerSize, _kMarkerSize);
+  final canvas   = Canvas(recorder);
+  _drawCircleMarker(canvas, Offset(R, R), R,
+      color: const Color(0xFF5C6070), withBolt: false);
 
-  canvas.drawPath(path, Paint()..color = AppColors.primary);
-  canvas.drawPath(
-    path,
-    Paint()
-      ..color = Colors.white
-      ..style = PaintingStyle.stroke
-      ..strokeWidth = _kMarkerOutlinePx
-      ..strokeJoin = StrokeJoin.round,
-  );
-
-  final picture = recorder.endRecording();
-  final image =
-      await picture.toImage(_kMarkerSize.toInt(), _kMarkerSize.toInt());
+  final picture  = recorder.endRecording();
+  final image    = await picture.toImage(D.toInt(), D.toInt());
   final byteData = await image.toByteData(format: ui.ImageByteFormat.png);
   return BitmapDescriptor.fromBytes(byteData!.buffer.asUint8List());
-}
-
-/// Tekent een klein bliksem-badge (Pluggo-groene cirkel + wit bliksem-icoon)
-/// op een gegeven [center] met [radius]. Gebruikt voor de solar+smart combo.
-void _drawSmartBadge(Canvas canvas, Offset center, double radius) {
-  // Achtergrond
-  canvas.drawCircle(center, radius, Paint()..color = AppColors.primary);
-  // Witte rand
-  canvas.drawCircle(
-    center,
-    radius,
-    Paint()
-      ..color = Colors.white
-      ..style = PaintingStyle.stroke
-      ..strokeWidth = 2.5,
-  );
-  // Bliksem in het midden
-  _drawLightningBolt(canvas, center, height: radius * 1.15, color: Colors.white);
-}
-
-/// Tekent een kleine zon-badge (amber cirkel + wit zonnetje) op het canvas.
-/// Gebruikt als badge rechts-boven de groene marker voor solar-palen.
-void _drawSunBadge(Canvas canvas, Offset center, double radius) {
-  // Amber achtergrond
-  canvas.drawCircle(center, radius, Paint()..color = AppColors.solar);
-  // Witte rand
-  canvas.drawCircle(
-    center,
-    radius,
-    Paint()
-      ..color = Colors.white
-      ..style = PaintingStyle.stroke
-      ..strokeWidth = 2.5,
-  );
-  // Klein zonnetje: witte kern + 8 korte stralen
-  final double sunR = radius * 0.32;
-  canvas.drawCircle(center, sunR, Paint()..color = Colors.white);
-  final rayPaint = Paint()
-    ..color = Colors.white
-    ..style = PaintingStyle.stroke
-    ..strokeWidth = 1.8
-    ..strokeCap = StrokeCap.round;
-  final double rayInner = sunR + 2;
-  final double rayOuter = sunR + radius * 0.32;
-  for (int i = 0; i < 8; i++) {
-    final angle = i * math.pi / 4;
-    final dx = math.cos(angle);
-    final dy = math.sin(angle);
-    canvas.drawLine(
-      Offset(center.dx + dx * rayInner, center.dy + dy * rayInner),
-      Offset(center.dx + dx * rayOuter, center.dy + dy * rayOuter),
-      rayPaint,
-    );
-  }
 }
 
 /// Tekent een gestileerde bliksem-schicht rond [center] met een verticale
@@ -1020,7 +978,7 @@ Widget freeVendInfo() {
           ),
           const SizedBox(height: 8),
           Text(
-            'Twijfel je? Bel je installateur of mail info@pluggoapp.nl — we helpen je op weg.',
+            'Twijfel je? Bel je installateur of mail info@pluggo.nl — we helpen je op weg.',
             style: GoogleFonts.inter(
               fontSize: 12,
               color: AppColors.textSecondary,
@@ -3138,14 +3096,25 @@ class _HomeScreenState extends State<HomeScreen> {
               ))
           .toList();
 
-      // Sorteer: Pioniers bovenaan, daarna op aanmaakdatum (zoals voorheen).
-      // Geo-afstand komt elders aan bod (filter op kaart), hier gaat het om
-      // de list-volgorde in het bottom sheet / search results.
+      // Sorteer: Pioniers bovenaan, daarna op afstand tot de gebruiker (als
+      // locatie bekend is), anders op aanmaakdatum.
+      final myPos = _myPosition;
       chargers.sort((a, b) {
         if (a.ownerIsPioneer != b.ownerIsPioneer) {
           return a.ownerIsPioneer ? -1 : 1;
         }
-        return 0; // behoud created_at-volgorde uit de query
+        if (myPos != null) {
+          final da = Geolocator.distanceBetween(
+            myPos.latitude, myPos.longitude,
+            a.position.latitude, a.position.longitude,
+          );
+          final db = Geolocator.distanceBetween(
+            myPos.latitude, myPos.longitude,
+            b.position.latitude, b.position.longitude,
+          );
+          return da.compareTo(db);
+        }
+        return 0; // behoud created_at-volgorde als locatie onbekend
       });
 
       // Reviews ophalen om gemiddelde per paal te berekenen.
@@ -3170,6 +3139,53 @@ class _HomeScreenState extends State<HomeScreen> {
           counts[cid] = list.length;
         });
       } catch (_) {/* reviews zijn optioneel voor de lijst */}
+
+      // Actieve boekingen ophalen: palen met een confirmed boeking op dit
+      // moment tonen we als bezet op de kaart, ook al staat available = true.
+      // Niet fataal — bij een fout tonen we gewoon de handmatige available-waarde.
+      final nowIso = DateTime.now().toUtc().toIso8601String();
+      final busyChargerIds = <String>{};
+      try {
+        final activeBookings = await supabase
+            .from('bookings')
+            .select('charger_id')
+            .eq('status', 'confirmed')
+            .lte('start_time', nowIso)
+            .gte('end_time', nowIso);
+        for (final r in activeBookings as List) {
+          final cid = (r as Map<String, dynamic>)['charger_id'] as String?;
+          if (cid != null) busyChargerIds.add(cid);
+        }
+      } catch (_) {/* niet fataal */}
+
+      // Palen met een actieve boeking markeren als bezet (available: false).
+      if (busyChargerIds.isNotEmpty) {
+        chargers = chargers.map((c) {
+          if (!busyChargerIds.contains(c.id)) return c;
+          return Charger(
+            id: c.id,
+            name: c.name,
+            address: c.address,
+            price: c.price,
+            type: c.type,
+            available: false,
+            solar: c.solar,
+            position: c.position,
+            description: c.description,
+            instructions: c.instructions,
+            ownerId: c.ownerId,
+            ownerEmail: c.ownerEmail,
+            photoUrls: c.photoUrls,
+            cableIncluded: c.cableIncluded,
+            accessType: c.accessType,
+            isExactLocation: c.isExactLocation,
+            maxPowerKw: c.maxPowerKw,
+            ocppChargerId: c.ocppChargerId,
+            ownerIsPioneer: c.ownerIsPioneer,
+            hasMidMeter: c.hasMidMeter,
+          );
+        }).toList();
+      }
 
       setState(() {
         _chargers = chargers;
@@ -4194,98 +4210,34 @@ class _HomeScreenState extends State<HomeScreen> {
                       ),
                     ),
                   ),
-                  const SizedBox(height: 10),
-                  // Horizontaal scrollende filter-chips — werken samen met
-                  // de zoekbalk, dus je kunt typen + filters combineren.
-                  //
-                  // De ⚡ Start in app / 🔌 Handmatig chips zijn mutually
-                  // exclusive (via _controlFilter enum) zodat een user niet
-                  // per ongeluk een lege doorsnede krijgt door beide aan te
-                  // klikken. Zie task #309.
-                  SizedBox(
-                    height: 36,
-                    child: ListView(
-                      scrollDirection: Axis.horizontal,
-                      padding: EdgeInsets.zero,
-                      children: [
-                        _filterChip(
-                          label: 'Beschikbaar',
-                          icon: Icons.check_circle_rounded,
-                          selected: _filterAvailable,
-                          onTap: () => setState(
-                              () => _filterAvailable = !_filterAvailable),
-                        ),
+                  const SizedBox(height: 8),
+                  // Filter-rij: één pill-knop die een bottom sheet opent.
+                  Row(
+                    children: [
+                      _filtersPillButton(context),
+                      if (_activeFilterCount > 0) ...[
                         const SizedBox(width: 8),
                         _filterChip(
-                          label: 'Start in app',
-                          icon: Icons.bolt_rounded,
-                          selected: _controlFilter == 'smart',
-                          onTap: () => setState(() {
-                            _controlFilter =
-                                _controlFilter == 'smart' ? 'all' : 'smart';
-                          }),
-                        ),
-                        const SizedBox(width: 8),
-                        _filterChip(
-                          label: 'Handmatig',
-                          icon: Icons.power_rounded,
-                          selected: _controlFilter == 'manual',
-                          onTap: () => setState(() {
-                            _controlFilter =
-                                _controlFilter == 'manual' ? 'all' : 'manual';
-                          }),
-                        ),
-                        const SizedBox(width: 8),
-                        _filterChip(
-                          label: 'Zonne-energie',
-                          icon: Icons.wb_sunny_rounded,
-                          selected: _filterSolar,
-                          onTap: () =>
-                              setState(() => _filterSolar = !_filterSolar),
-                        ),
-                        const SizedBox(width: 8),
-                        _filterChip(
-                          label: 'Dichtbij (10 km)',
-                          icon: Icons.near_me_rounded,
-                          selected: _filterNearby,
-                          onTap: _toggleNearbyFilter,
-                        ),
-                        const SizedBox(width: 8),
-                        // #10: Prijsfilter
-                        _filterChip(
-                          label: _maxPriceFilter != null
-                              ? 'Max €${_maxPriceFilter!.toStringAsFixed(2)}/kWh'
-                              : 'Max prijs',
-                          icon: Icons.euro_rounded,
-                          selected: _maxPriceFilter != null,
-                          onTap: () => _showPriceFilterSheet(context),
-                        ),
-                        const SizedBox(width: 8),
-                        // Info-chip → opent legende met marker-uitleg.
-                        // Bewust géén selected-state; het is een uitleg-knop.
-                        _filterChip(
-                          label: 'Wat betekenen de markers?',
-                          icon: Icons.help_outline_rounded,
+                          label: 'Wis filters',
+                          icon: Icons.close_rounded,
                           selected: false,
-                          onTap: () => _showMarkerLegend(context),
+                          onTap: () => setState(() {
+                            _filterAvailable = false;
+                            _filterSolar = false;
+                            _filterNearby = false;
+                            _controlFilter = 'all';
+                            _maxPriceFilter = null;
+                          }),
                         ),
-                        if (_activeFilterCount > 0) ...[
-                          const SizedBox(width: 8),
-                          _filterChip(
-                            label: 'Wis filters',
-                            icon: Icons.close_rounded,
-                            selected: false,
-                            onTap: () => setState(() {
-                              _filterAvailable = false;
-                              _filterSolar = false;
-                              _filterNearby = false;
-                              _controlFilter = 'all';
-                              _maxPriceFilter = null;
-                            }),
-                          ),
-                        ],
                       ],
-                    ),
+                      const Spacer(),
+                      _filterChip(
+                        label: 'Wat zijn de markers?',
+                        icon: Icons.help_outline_rounded,
+                        selected: false,
+                        onTap: () => _showMarkerLegend(context),
+                      ),
+                    ],
                   ),
                   ], // sluit `if (_tabIndex == 0) ...[` — booker-header items
                 ],
@@ -4650,7 +4602,309 @@ class _HomeScreenState extends State<HomeScreen> {
     );
   }
 
-  // Toont een bottom sheet met uitleg van de vier marker-varianten op de
+  /// Floating "Filters (n)" pill-knop onder de zoekbalk.
+  Widget _filtersPillButton(BuildContext context) {
+    final int n = _activeFilterCount;
+    final bool active = n > 0;
+    return Material(
+      color: active ? AppColors.primary : AppColors.surface,
+      borderRadius: BorderRadius.circular(999),
+      elevation: 0,
+      child: InkWell(
+        onTap: () => _showFiltersSheet(context),
+        borderRadius: BorderRadius.circular(999),
+        child: Container(
+          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 9),
+          decoration: BoxDecoration(
+            borderRadius: BorderRadius.circular(999),
+            boxShadow: active ? null : softShadow,
+          ),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Icon(Icons.tune_rounded, size: 16,
+                  color: active ? Colors.white : AppColors.textPrimary),
+              const SizedBox(width: 6),
+              Text(
+                active ? 'Filters ($n)' : 'Filters',
+                style: GoogleFonts.inter(
+                  fontSize: 13,
+                  fontWeight: FontWeight.w600,
+                  color: active ? Colors.white : AppColors.textPrimary,
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  /// Bottom sheet met alle filteropties op een rij (vervangt de horizontale
+  /// chip-scrollrij). Bevat toggles, prijsslider en wis-knop.
+  void _showFiltersSheet(BuildContext context) {
+    // Lokale kopieën — gedeclareerd buiten de builder zodat ze bewaard
+    // blijven bij elke setLocal-aanroep (StatefulBuilder-patroon).
+    bool   localAvailable = _filterAvailable;
+    bool   localSolar     = _filterSolar;
+    bool   localNearby    = _filterNearby;
+    String localControl   = _controlFilter;
+    double localPrice     = _maxPriceFilter ?? 0.60; // 0.60 = geen limiet
+
+    showModalBottomSheet<void>(
+      context: context,
+      backgroundColor: AppColors.surface,
+      isScrollControlled: true,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
+      ),
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setLocal) {
+
+          // Helperwidget voor één toggle-rij
+          Widget filterToggle({
+            required String label,
+            required String subtitle,
+            required IconData icon,
+            required bool value,
+            required ValueChanged<bool> onChanged,
+          }) {
+            return InkWell(
+              onTap: () => onChanged(!value),
+              child: Padding(
+                padding: const EdgeInsets.symmetric(vertical: 11),
+                child: Row(
+                  children: [
+                    Container(
+                      width: 36, height: 36,
+                      decoration: BoxDecoration(
+                        color: value
+                            ? AppColors.primarySoft
+                            : AppColors.background,
+                        shape: BoxShape.circle,
+                      ),
+                      child: Icon(icon, size: 18,
+                          color: value
+                              ? AppColors.primary
+                              : AppColors.textSecondary),
+                    ),
+                    const SizedBox(width: 12),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(label,
+                              style: GoogleFonts.inter(
+                                  fontSize: 14,
+                                  fontWeight: FontWeight.w600,
+                                  color: AppColors.textPrimary)),
+                          if (subtitle.isNotEmpty)
+                            Text(subtitle,
+                                style: GoogleFonts.inter(
+                                    fontSize: 12,
+                                    color: AppColors.textSecondary)),
+                        ],
+                      ),
+                    ),
+                    Switch(
+                      value: value,
+                      onChanged: onChanged,
+                      activeColor: AppColors.primary,
+                      materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                    ),
+                  ],
+                ),
+              ),
+            );
+          }
+
+          return SafeArea(
+            child: ConstrainedBox(
+              constraints: BoxConstraints(
+                maxHeight: MediaQuery.of(ctx).size.height * 0.88,
+              ),
+              child: SingleChildScrollView(
+                padding: const EdgeInsets.fromLTRB(20, 12, 20, 24),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    // Handvat
+                    Center(
+                      child: Container(
+                        width: 40, height: 4,
+                        decoration: BoxDecoration(
+                          color: AppColors.divider,
+                          borderRadius: BorderRadius.circular(2),
+                        ),
+                      ),
+                    ),
+                    const SizedBox(height: 16),
+                    Row(
+                      children: [
+                        Text('Filters',
+                            style: GoogleFonts.inter(
+                                fontSize: 18,
+                                fontWeight: FontWeight.w700,
+                                color: AppColors.textPrimary)),
+                        const Spacer(),
+                        if (_activeFilterCount > 0)
+                          TextButton(
+                            onPressed: () {
+                              setState(() {
+                                _filterAvailable = false;
+                                _filterSolar     = false;
+                                _filterNearby    = false;
+                                _controlFilter   = 'all';
+                                _maxPriceFilter  = null;
+                              });
+                              Navigator.pop(ctx);
+                            },
+                            child: Text('Wis alles',
+                                style: GoogleFonts.inter(
+                                    fontSize: 13, color: AppColors.danger)),
+                          ),
+                      ],
+                    ),
+                    Divider(color: AppColors.divider),
+
+                    // --- Toggles ---
+                    filterToggle(
+                      label: 'Alleen beschikbaar',
+                      subtitle: 'Verberg palen die bezet of offline zijn',
+                      icon: Icons.check_circle_rounded,
+                      value: localAvailable,
+                      onChanged: (v) => setLocal(() => localAvailable = v),
+                    ),
+                    Divider(color: AppColors.divider, height: 1),
+                    filterToggle(
+                      label: 'Start in app',
+                      subtitle: 'OCPP-palen die je via de app start',
+                      icon: Icons.bolt_rounded,
+                      value: localControl == 'smart',
+                      onChanged: (v) => setLocal(
+                          () => localControl = v ? 'smart' : 'all'),
+                    ),
+                    Divider(color: AppColors.divider, height: 1),
+                    filterToggle(
+                      label: 'Handmatig',
+                      subtitle: 'Palen die je fysiek aan/uit zet',
+                      icon: Icons.power_rounded,
+                      value: localControl == 'manual',
+                      onChanged: (v) => setLocal(
+                          () => localControl = v ? 'manual' : 'all'),
+                    ),
+                    Divider(color: AppColors.divider, height: 1),
+                    filterToggle(
+                      label: 'Zonne-energie',
+                      subtitle: 'Palen met eigen zonnepanelen',
+                      icon: Icons.wb_sunny_rounded,
+                      value: localSolar,
+                      onChanged: (v) => setLocal(() => localSolar = v),
+                    ),
+                    Divider(color: AppColors.divider, height: 1),
+                    filterToggle(
+                      label: 'Dichtbij (10 km)',
+                      subtitle: 'Palen binnen 10 km van jouw locatie',
+                      icon: Icons.near_me_rounded,
+                      value: localNearby,
+                      onChanged: (v) => setLocal(() => localNearby = v),
+                    ),
+                    Divider(color: AppColors.divider, height: 1),
+                    const SizedBox(height: 16),
+
+                    // --- Prijsslider ---
+                    Row(
+                      children: [
+                        const Icon(Icons.euro_rounded, size: 18,
+                            color: AppColors.primary),
+                        const SizedBox(width: 8),
+                        Text('Max prijs per kWh',
+                            style: GoogleFonts.inter(
+                                fontSize: 14,
+                                fontWeight: FontWeight.w600,
+                                color: AppColors.textPrimary)),
+                        const Spacer(),
+                        Text(
+                          localPrice < 0.60
+                              ? '≤ €${localPrice.toStringAsFixed(2)}'
+                              : 'Geen limiet',
+                          style: GoogleFonts.inter(
+                              fontSize: 13,
+                              color: AppColors.primary,
+                              fontWeight: FontWeight.w600),
+                        ),
+                      ],
+                    ),
+                    Slider(
+                      value: localPrice,
+                      min: 0.10,
+                      max: 0.60,
+                      divisions: 10,
+                      activeColor: AppColors.primary,
+                      inactiveColor: AppColors.divider,
+                      label: localPrice < 0.60
+                          ? '€${localPrice.toStringAsFixed(2)}'
+                          : 'Geen',
+                      onChanged: (v) => setLocal(() => localPrice = v),
+                    ),
+                    Row(
+                      children: [
+                        Text('€0,10',
+                            style: GoogleFonts.inter(
+                                fontSize: 11,
+                                color: AppColors.textSecondary)),
+                        const Spacer(),
+                        Text('Geen limiet',
+                            style: GoogleFonts.inter(
+                                fontSize: 11,
+                                color: AppColors.textSecondary)),
+                      ],
+                    ),
+                    const SizedBox(height: 24),
+
+                    // --- Toepassen ---
+                    ElevatedButton(
+                      onPressed: () {
+                        final double? priceFilter =
+                            localPrice < 0.60 ? localPrice : null;
+                        // Dichtbij heeft locatietoestemming nodig
+                        if (localNearby && !_filterNearby) {
+                          _toggleNearbyFilter();
+                        } else if (!localNearby && _filterNearby) {
+                          setState(() => _filterNearby = false);
+                        }
+                        setState(() {
+                          _filterAvailable = localAvailable;
+                          _filterSolar     = localSolar;
+                          _controlFilter   = localControl;
+                          _maxPriceFilter  = priceFilter;
+                        });
+                        Navigator.pop(ctx);
+                      },
+                      style: ElevatedButton.styleFrom(
+                        backgroundColor: AppColors.primary,
+                        foregroundColor: Colors.white,
+                        minimumSize: const Size.fromHeight(48),
+                        shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(14),
+                        ),
+                        elevation: 0,
+                      ),
+                      child: Text('Toepassen',
+                          style: GoogleFonts.inter(
+                              fontWeight: FontWeight.w700, fontSize: 15)),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          );
+        },
+      ),
+    );
+  }
+
   // #10: Prijsfilter bottom sheet — slider van €0,10 tot €0,60 per kWh.
   // De waarde wordt opgeslagen in _maxPriceFilter (null = geen filter).
   void _showPriceFilterSheet(BuildContext context) {
@@ -4774,16 +5028,21 @@ class _HomeScreenState extends State<HomeScreen> {
     showModalBottomSheet<void>(
       context: context,
       backgroundColor: AppColors.surface,
+      isScrollControlled: true,
       shape: const RoundedRectangleBorder(
         borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
       ),
       builder: (ctx) {
         return SafeArea(
-          child: Padding(
-            padding: const EdgeInsets.fromLTRB(20, 12, 20, 24),
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.stretch,
+          child: ConstrainedBox(
+            constraints: BoxConstraints(
+              maxHeight: MediaQuery.of(ctx).size.height * 0.85,
+            ),
+            child: SingleChildScrollView(
+              padding: const EdgeInsets.fromLTRB(20, 12, 20, 24),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
                 // Handvat
                 Center(
@@ -4815,32 +5074,31 @@ class _HomeScreenState extends State<HomeScreen> {
                 ),
                 const SizedBox(height: 20),
                 _legendRow(
-                  icon: Icons.bolt_rounded,
+                  icon: Icons.electrical_services_rounded,
                   iconBg: AppColors.primary,
                   iconColor: Colors.white,
-                  title: 'Start in app (smart)',
+                  title: 'Groene cirkel — Start in app',
                   body:
-                      'Je start en stopt de laadsessie in de Pluggo-app. '
-                      'Stekker erin, drukken op "Start laden nu", klaar.',
+                      'Groene cirkel met stekker + ⚡. Je start de sessie '
+                      'in de Pluggo-app. Stekker erin, druk op "Start laden", klaar.',
                 ),
                 _legendRow(
-                  icon: Icons.circle_outlined,
-                  iconBg: Colors.white,
-                  iconColor: AppColors.primary,
-                  title: 'Handmatig',
+                  icon: Icons.electrical_services_rounded,
+                  iconBg: const Color(0xFF5C6070),
+                  iconColor: Colors.white,
+                  title: 'Grijze cirkel — Handmatig',
                   body:
-                      'Je regelt aan/uit fysiek bij de paal (bijv. met een '
-                      'laadpas of knop). Boeken en betalen loopt gewoon via '
-                      'de app.',
+                      'Grijze cirkel met stekker. Je zet de paal fysiek aan/uit '
+                      '(laadpas of knop). Boeken en betalen via de app.',
                 ),
                 _legendRow(
                   icon: Icons.wb_sunny_rounded,
                   iconBg: AppColors.solar,
                   iconColor: Colors.white,
-                  title: 'Zonne-energie',
+                  title: 'Zon erboven — Zonne-energie',
                   body:
-                      'De eigenaar heeft zonnepanelen. Overdag laden = groene '
-                      'stroom van eigen dak.',
+                      'Amber zon boven de cirkel = zonnepanelen aanwezig. '
+                      'Groen + zon = slim én solar. Grijs + zon = handmatig én solar.',
                 ),
                 _legendRow(
                   icon: Icons.location_on_rounded,
@@ -4864,9 +5122,8 @@ class _HomeScreenState extends State<HomeScreen> {
                       const SizedBox(width: 8),
                       Expanded(
                         child: Text(
-                          'Combinatie mogelijk: een solar-paal met een klein '
-                          '⚡-badge kan zowel via de app worden gestart als '
-                          'zonne-energie leveren.',
+                          'Zon + groene cirkel = smart solar-paal: je start '
+                          'via de app én laadt met zonnestroom van eigen dak.',
                           style: GoogleFonts.inter(
                             fontSize: 12,
                             color: AppColors.primaryDark,
@@ -4892,6 +5149,7 @@ class _HomeScreenState extends State<HomeScreen> {
                   ),
                 ),
               ],
+              ),
             ),
           ),
         );
@@ -5232,6 +5490,10 @@ Future<bool> ensureStripeReadyOrPrompt(BuildContext context) async {
           'Voordat je je paal aanbiedt vragen we 3 dingen over je '
           'belastingsituatie. Dit hebben we nodig om straks de juiste '
           'factuur voor je te maken.\n\n'
+          'Let op: bij 30+ boekingen of €\u20092.000 per jaar zijn we wettelijk '
+          'verplicht je BSN of RSIN door te sturen naar de Belastingdienst '
+          '(EU-richtlijn DAC7). We vragen dit op het moment dat je die '
+          'drempel nadert.\n\n'
           'Duurt minder dan een minuut.',
         ),
         actions: [
@@ -6202,7 +6464,7 @@ class _StripeOnboardingScreenState extends State<StripeOnboardingScreen>
       case 'rejected.listed':
       case 'rejected.other':
         return 'Stripe heeft je account geweigerd. Neem contact op met '
-            'support@pluggoapp.nl voor hulp.';
+            'info@pluggo.nl voor hulp.';
       case 'listed':
         return 'Stripe controleert je gegevens tegen sanctielijsten.';
       case 'under_review':
@@ -7612,6 +7874,7 @@ const List<_CouplingBrand> _kCouplingBrands = [
 class _CouplingWizardScreenState extends State<CouplingWizardScreen> {
   final PageController _pageController = PageController();
   int _stepIndex = 0;
+  bool _isDone = false; // Guard tegen double-navigation (WillPopScope + X-knop)
 
   // Step 1 state.
   _CouplingBrand? _selectedBrand;
@@ -7628,7 +7891,7 @@ class _CouplingWizardScreenState extends State<CouplingWizardScreen> {
   // Onze centrale CSMS endpoint. Wordt door de Edge Function ook nog eens
   // geretourneerd zodat we hier ooit kunnen wisselen zonder release. Voor
   // nu hardcoded — is stabiel sinds task #266.
-  static const String _ocppEndpoint = 'wss://ocpp.pluggo.eu/ocpp';
+  static const String _ocppEndpoint = 'wss://csms.pluggoapp.nl';
 
   // Step 4 state.
   bool _provisioning = false;
@@ -7663,6 +7926,12 @@ class _CouplingWizardScreenState extends State<CouplingWizardScreen> {
       duration: const Duration(milliseconds: 260),
       curve: Curves.easeOutCubic,
     );
+  }
+
+  void _done() {
+    if (_isDone || !mounted) return;
+    _isDone = true;
+    widget.onDone(context);
   }
 
   Future<bool> _confirmExit() async {
@@ -7821,9 +8090,7 @@ class _CouplingWizardScreenState extends State<CouplingWizardScreen> {
           leading: IconButton(
             icon: const Icon(Icons.close, color: AppColors.textPrimary),
             onPressed: () async {
-              if (await _confirmExit() && mounted) {
-                widget.onDone(context);
-              }
+              if (await _confirmExit()) _done();
             },
           ),
           title: Text(
@@ -8063,9 +8330,7 @@ class _CouplingWizardScreenState extends State<CouplingWizardScreen> {
           Center(
             child: TextButton(
               onPressed: () async {
-                if (await _confirmExit() && mounted) {
-                  widget.onDone(context);
-                }
+                if (await _confirmExit()) _done();
               },
               child: const Text('Later koppelen'),
             ),
@@ -8626,7 +8891,7 @@ class _CouplingWizardScreenState extends State<CouplingWizardScreen> {
             SizedBox(
               width: double.infinity,
               child: ElevatedButton(
-                onPressed: () => widget.onDone(context),
+                onPressed: _done,
                 style: ElevatedButton.styleFrom(
                   backgroundColor: AppColors.primary,
                   foregroundColor: Colors.white,
@@ -8725,7 +8990,7 @@ class _CouplingWizardScreenState extends State<CouplingWizardScreen> {
                 ),
                 const SizedBox(height: 6),
                 TextButton(
-                  onPressed: () => widget.onDone(context),
+                  onPressed: _done,
                   child: const Text('Later koppelen'),
                 ),
               ],
@@ -8942,7 +9207,7 @@ class _CouplingWizardScreenState extends State<CouplingWizardScreen> {
                   width: double.infinity,
                   child: ElevatedButton.icon(
                     icon: const Icon(Icons.email_rounded, size: 18),
-                    label: const Text('Mail naar support@pluggo.eu'),
+                    label: const Text('Mail naar info@pluggo.nl'),
                     onPressed: () async {
                       Navigator.pop(ctx);
                       await _sendHelpMail();
@@ -9056,7 +9321,7 @@ class _CouplingWizardScreenState extends State<CouplingWizardScreen> {
       'Endpoint: $_ocppEndpoint\n'
       'Test-status: ${_testSuccess ? "gekoppeld" : _testError ?? "in progress"}\n',
     );
-    final uri = Uri.parse('mailto:support@pluggo.eu?subject=$subject&body=$body');
+    final uri = Uri.parse('mailto:info@pluggo.nl?subject=$subject&body=$body');
     try {
       await launchUrl(uri, mode: LaunchMode.externalApplication);
     } catch (e) {
@@ -14289,7 +14554,7 @@ class _MyBookingsScreenState extends State<MyBookingsScreen>
           .from('bookings')
           .select('*, chargers(*)')
           .eq('user_id', userId)
-          .order('start_time', ascending: true);
+          .order('start_time', ascending: false);
 
       // Reviews die deze gebruiker al heeft achtergelaten (alleen booking_id nodig)
       final reviewRows = await supabase
@@ -14736,7 +15001,7 @@ class _MyBookingsScreenState extends State<MyBookingsScreen>
   // ----------------------------------------------------------------
   // Boeker meldt een probleem met een lopende of aanstaande boeking.
   // Stuurt 1 mail naar de eigenaar (zodat die kan reageren) én 1 mail
-  // naar info@pluggoapp.nl (zodat support kan bemiddelen). Geen DB-
+  // naar info@pluggo.nl (zodat support kan bemiddelen). Geen DB-
   // record voor MVP — escalatie loopt via e-mail + chat.
   // ----------------------------------------------------------------
   Future<void> _reportProblem(Booking booking) async {
@@ -14856,7 +15121,7 @@ class _MyBookingsScreenState extends State<MyBookingsScreen>
 
   // Stuurt twee mails via de send-email edge function:
   // 1) naar de eigenaar (urgent, met details boeker)
-  // 2) naar info@pluggoapp.nl (support log)
+  // 2) naar info@pluggo.nl (support log)
   Future<void> _sendProblemReport(
     Booking booking,
     String categoryLabel,
@@ -14934,7 +15199,7 @@ class _MyBookingsScreenState extends State<MyBookingsScreen>
       }
     }
 
-    // 2) Notificatie naar info@pluggoapp.nl voor support log
+    // 2) Notificatie naar info@pluggo.nl voor support log
     final supportSubject = '[support] Probleem-melding: $categoryLabel';
     final supportHtml = '''
 <div style="font-family:sans-serif;max-width:600px;color:#222;font-size:14px;line-height:1.5;">
@@ -14950,7 +15215,7 @@ class _MyBookingsScreenState extends State<MyBookingsScreen>
 ''';
     try {
       await supabase.functions.invoke('send-email', body: {
-        'to': 'info@pluggoapp.nl',
+        'to': 'info@pluggo.nl',
         'subject': supportSubject,
         'html': supportHtml,
       });
@@ -18014,7 +18279,7 @@ class _IncomingBookingsScreenState extends State<IncomingBookingsScreen> {
           .from('bookings')
           .select('*, chargers!inner(*)')
           .eq('chargers.owner_id', userId)
-          .order('start_time', ascending: true);
+          .order('start_time', ascending: false);
 
       final list = (data as List)
           .map((m) => Booking.fromMap(m as Map<String, dynamic>))
@@ -18438,6 +18703,25 @@ class _IncomingBookingsScreenState extends State<IncomingBookingsScreen> {
                 ),
               ),
             ],
+            // Afgelopen of geannuleerd/geweigerd → eigenaar kan verwijderen
+            if (isPast || b.status == 'cancelled' || b.status == 'rejected') ...[
+              const SizedBox(height: 4),
+              Align(
+                alignment: Alignment.centerRight,
+                child: TextButton.icon(
+                  onPressed: () => _deleteBookingAsOwner(b),
+                  icon: const Icon(Icons.delete_outline_rounded, size: 16),
+                  label: const Text('Verwijder uit lijst'),
+                  style: TextButton.styleFrom(
+                    foregroundColor: AppColors.textSecondary,
+                    textStyle: GoogleFonts.inter(
+                      fontSize: 13,
+                      fontWeight: FontWeight.w500,
+                    ),
+                  ),
+                ),
+              ),
+            ],
             // Pending → Accepteer + Weiger knoppen
             if (isPending) ...[
               const SizedBox(height: 14),
@@ -18666,8 +18950,15 @@ class _IncomingBookingsScreenState extends State<IncomingBookingsScreen> {
                     Expanded(
                       child: Text(
                         b.kwhConsumed != null && b.totalAmountCents != null
-                            ? 'Betaald: ${formatEuroCents(b.totalAmountCents!)} '
-                                '(${b.kwhConsumed!.toStringAsFixed(2).replaceAll('.', ',')} kWh)'
+                            ? () {
+                                final kwh = b.kwhConsumed!;
+                                final totalEuro = b.totalAmountCents! / 100.0;
+                                final payoutEuro = totalEuro - (kwh * hostFeePerKwh);
+                                return 'Betaald: ${formatEuroCents(b.totalAmountCents!)} '
+                                    '(${kwh.toStringAsFixed(2).replaceAll('.', ',')} kWh) · '
+                                    'Jouw uitbetaling: ${formatEuroDouble(payoutEuro)} '
+                                    '(na €0,03/kWh servicefee)';
+                              }()
                             : 'Betaald',
                         style: GoogleFonts.inter(
                           fontSize: 13,
@@ -19381,7 +19672,7 @@ class _IncomingBookingsScreenState extends State<IncomingBookingsScreen> {
     <p style="margin:0 0 8px;color:#444;font-size:14px;">
       Klopt het niet, of denk je dat er iets is misgegaan? Neem dan contact
       op met de eigenaar via de chat in de Pluggo-app, of mail
-      <a href="mailto:support@pluggoapp.nl">support@pluggoapp.nl</a>.
+      <a href="mailto:info@pluggo.nl">info@pluggo.nl</a>.
     </p>
 
     <hr style="border:none;border-top:1px solid #eee;margin:32px 0 16px;">
@@ -19505,6 +19796,43 @@ class _IncomingBookingsScreenState extends State<IncomingBookingsScreen> {
       );
     } catch (e, st) {
       debugPrint('send-email (payment request → booker) failed: $e\n$st');
+    }
+  }
+
+  Future<void> _deleteBookingAsOwner(Booking b) async {
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        backgroundColor: AppColors.surface,
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+        title: const Text('Verwijderen uit lijst?'),
+        content: Text(
+          'De boeking wordt alleen bij jou uit de lijst verwijderd. '
+          'Dit kan niet ongedaan worden gemaakt.',
+          style: GoogleFonts.inter(fontSize: 13, color: AppColors.textSecondary, height: 1.4),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: const Text('Annuleer'),
+          ),
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, true),
+            child: const Text('Verwijder', style: TextStyle(color: AppColors.danger)),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true || !mounted) return;
+    try {
+      await supabase.from('bookings').delete().eq('id', b.id);
+      if (!mounted) return;
+      setState(() => _bookings.removeWhere((x) => x.id == b.id));
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Kon boeking niet verwijderen: $e')),
+      );
     }
   }
 
